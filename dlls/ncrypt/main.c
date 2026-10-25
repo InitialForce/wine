@@ -462,6 +462,19 @@ SECURITY_STATUS WINAPI NCryptGetProperty(NCRYPT_HANDLE handle, const WCHAR *name
     return ERROR_SUCCESS;
 }
 
+static const WCHAR *params_curve_name(const NCryptBufferDesc *params)
+{
+    ULONG i;
+
+    if (!params || !params->pBuffers) return NULL;
+    for (i = 0; i < params->cBuffers; i++)
+    {
+        if (params->pBuffers[i].BufferType == NCRYPTBUFFER_ECC_CURVE_NAME && params->pBuffers[i].pvBuffer)
+            return params->pBuffers[i].pvBuffer;
+    }
+    return NULL;
+}
+
 SECURITY_STATUS WINAPI NCryptImportKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_HANDLE decrypt_key,
                                        const WCHAR *type, NCryptBufferDesc *params, NCRYPT_KEY_HANDLE *handle,
                                        BYTE *data, DWORD datasize, DWORD flags)
@@ -469,8 +482,9 @@ SECURITY_STATUS WINAPI NCryptImportKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_H
     BCRYPT_KEY_BLOB *header = (BCRYPT_KEY_BLOB *)data;
     struct key *key;
     NTSTATUS status;
-    ULONG bitlen, i;
+    ULONG bitlen, i, magic;
     BCRYPT_ALG_HANDLE alg;
+    BYTE *blob = data, *copy = NULL;
 
     TRACE("(%#Ix, %#Ix, %s, %p, %p, %p, %lu, %#lx)\n", provider, decrypt_key, wine_dbgstr_w(type),
           params, handle, data, datasize, flags);
@@ -483,7 +497,8 @@ SECURITY_STATUS WINAPI NCryptImportKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_H
     if (params)
     {
         for (i = 0; i < params->cBuffers; i++)
-            FIXME("unsupported parameter %lu\n", params->pBuffers[i].BufferType);
+            if (params->pBuffers[i].BufferType != NCRYPTBUFFER_ECC_CURVE_NAME)
+                FIXME("unsupported parameter %lu\n", params->pBuffers[i].BufferType);
     }
     if (flags == NCRYPT_SILENT_FLAG)
     {
@@ -532,12 +547,59 @@ SECURITY_STATUS WINAPI NCryptImportKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_H
         bitlen = 521;
         break;
     }
+    case BCRYPT_ECDSA_PUBLIC_GENERIC_MAGIC:
+    case BCRYPT_ECDSA_PRIVATE_GENERIC_MAGIC:
+    {
+        /* .NET's ECDsaCng.ImportParameters sends a generic blob and names the curve in params. */
+        BOOL private = header->Magic == BCRYPT_ECDSA_PRIVATE_GENERIC_MAGIC;
+        const WCHAR *curve = params_curve_name(params);
+        BCRYPT_ECCKEY_BLOB *ecc = (BCRYPT_ECCKEY_BLOB *)data;
+        enum algid algid;
+
+        if (!curve || datasize < sizeof(*ecc))
+        {
+            FIXME("Generic ECDSA key without a curve name\n");
+            return NTE_NOT_SUPPORTED;
+        }
+        if ((!wcsicmp(curve, BCRYPT_ECC_CURVE_NISTP256) || !wcsicmp(curve, BCRYPT_ECC_CURVE_SECP256R1)) && ecc->cbKey == 32)
+        {
+            algid = ECDSA_P256; alg = BCRYPT_ECDSA_P256_ALG_HANDLE; bitlen = 256;
+            magic = private ? BCRYPT_ECDSA_PRIVATE_P256_MAGIC : BCRYPT_ECDSA_PUBLIC_P256_MAGIC;
+        }
+        else if ((!wcsicmp(curve, L"nistP384") || !wcsicmp(curve, BCRYPT_ECC_CURVE_SECP384R1)) && ecc->cbKey == 48)
+        {
+            algid = ECDSA_P384; alg = BCRYPT_ECDSA_P384_ALG_HANDLE; bitlen = 384;
+            magic = private ? BCRYPT_ECDSA_PRIVATE_P384_MAGIC : BCRYPT_ECDSA_PUBLIC_P384_MAGIC;
+        }
+        else if ((!wcsicmp(curve, L"nistP521") || !wcsicmp(curve, BCRYPT_ECC_CURVE_SECP521R1)) && ecc->cbKey == 66)
+        {
+            algid = ECDSA_P521; alg = BCRYPT_ECDSA_P521_ALG_HANDLE; bitlen = 521;
+            magic = private ? BCRYPT_ECDSA_PRIVATE_P521_MAGIC : BCRYPT_ECDSA_PUBLIC_P521_MAGIC;
+        }
+        else
+        {
+            FIXME("Unsupported curve %s\n", debugstr_w(curve));
+            return NTE_NOT_SUPPORTED;
+        }
+        if (!(copy = malloc(datasize))) return NTE_NO_MEMORY;
+        memcpy(copy, data, datasize);
+        ((BCRYPT_ECCKEY_BLOB *)copy)->dwMagic = magic;
+        blob = copy;
+        if (!(key = create_key_object(algid, provider)))
+        {
+            free(copy);
+            return NTE_NO_MEMORY;
+        }
+        break;
+    }
     default:
         FIXME("Unhandled key magic %#lx\n", header->Magic);
         return NTE_INVALID_PARAMETER;
     }
 
-    if ((status = BCryptImportKeyPair(alg, NULL, type, &key->handle, data, datasize, 0)))
+    status = BCryptImportKeyPair(alg, NULL, type, &key->handle, blob, datasize, 0);
+    free(copy);
+    if (status)
     {
         free(key);
         return map_ntstatus(status);
