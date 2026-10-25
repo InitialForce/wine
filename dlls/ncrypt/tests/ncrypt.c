@@ -909,6 +909,26 @@ static void test_NCryptImportKey(void)
     ret = NCryptGetProperty(key2, NCRYPT_ALGORITHM_GROUP_PROPERTY, buffer, sizeof(buffer), &size, 0);
     ok(!ret, "got %#lx\n", ret);
     ok(!wcscmp((const WCHAR *)buffer, L"ECDSA"), "got %s\n", wine_dbgstr_w((const WCHAR *)buffer));
+    NCryptFreeObject(key2);
+
+    /* .NET's ECDsaCng.ImportParameters sends a generic blob and names the curve in the parameters. */
+    {
+        NCryptBuffer curve_buffer = { sizeof(L"nistP256"), NCRYPTBUFFER_ECC_CURVE_NAME, (void *)L"nistP256" };
+        NCryptBufferDesc curve_params = { BCRYPTBUFFER_VERSION, 1, &curve_buffer };
+
+        size = 0;
+        ret = NCryptExportKey(key, 0, BCRYPT_ECCPUBLIC_BLOB, NULL, buffer, sizeof(buffer), &size, 0);
+        ok(!ret, "got %#lx\n", ret);
+        ((BCRYPT_ECCKEY_BLOB *)buffer)->dwMagic = BCRYPT_ECDSA_PUBLIC_GENERIC_MAGIC;
+        key2 = 0;
+        ret = NCryptImportKey(prov, 0, BCRYPT_ECCPUBLIC_BLOB, &curve_params, &key2, buffer, size, 0);
+        ok(!ret, "got %#lx\n", ret);
+        size = 0;
+        memset(buffer, 0, sizeof(buffer));
+        ret = NCryptGetProperty(key2, NCRYPT_ALGORITHM_PROPERTY, buffer, sizeof(buffer), &size, 0);
+        ok(!ret, "got %#lx\n", ret);
+        ok(!wcscmp((const WCHAR *)buffer, L"ECDSA_P256"), "got %s\n", wine_dbgstr_w((const WCHAR *)buffer));
+    }
 
     NCryptDeleteKey(key, 0);
     NCryptDeleteKey(key2, 0);
