@@ -1522,7 +1522,8 @@ static void update_net_wm_states( struct x11drv_win_data *data )
     if (style & WS_MINIMIZE) new_state |= data->desired_state.net_wm_state & fullscreen_mask;
     if (data->is_fullscreen)
     {
-        if ((style & WS_MAXIMIZE) && (style & WS_CAPTION) == WS_CAPTION)
+        /* a resizable maximized window is maximized, not fullscreen, so the WM fits it to the work area */
+        if ((style & WS_MAXIMIZE) && ((style & WS_CAPTION) == WS_CAPTION || (style & WS_THICKFRAME)))
             new_state |= (1 << NET_WM_STATE_MAXIMIZED);
         else if (!(style & WS_MINIMIZE))
             new_state |= (1 << NET_WM_STATE_FULLSCREEN);
@@ -1769,6 +1770,16 @@ static UINT window_update_client_state( struct x11drv_win_data *data )
     return 0;
 }
 
+/* a resizable window without a full caption that the WM keeps maximized (not fullscreen) */
+static BOOL is_wm_maximized_captionless( struct x11drv_win_data *data )
+{
+    DWORD style = NtUserGetWindowLongW( data->hwnd, GWL_STYLE );
+
+    if (data->current_state.net_wm_state & (1 << NET_WM_STATE_FULLSCREEN)) return FALSE;
+    if (!(data->current_state.net_wm_state & (1 << NET_WM_STATE_MAXIMIZED))) return FALSE;
+    return (style & WS_THICKFRAME) && (style & WS_CAPTION) != WS_CAPTION;
+}
+
 static UINT window_update_client_config( struct x11drv_win_data *data )
 {
     static const UINT fullscreen_mask = (1 << NET_WM_STATE_MAXIMIZED) | (1 << NET_WM_STATE_FULLSCREEN);
@@ -1791,7 +1802,7 @@ static UINT window_update_client_config( struct x11drv_win_data *data )
      * rect. If the application sets a visible rect slightly larger than the monitor rect and insists
      * on changing to the rect that it previously set when the rect is changed by the WM, then the
      * window rect will be repeatedly changed by the WM and the application, causing a flickering effect */
-    if (data->is_fullscreen)
+    if (data->is_fullscreen && !is_wm_maximized_captionless( data ))
     {
         if (xinerama_get_fullscreen_monitors( &data->rects.visible, &old_generation, old_monitors )
             && xinerama_get_fullscreen_monitors( &data->current_state.rect, &generation, monitors )
