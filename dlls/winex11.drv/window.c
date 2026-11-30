@@ -1829,12 +1829,12 @@ static void window_request_desired_state( struct x11drv_win_data *data )
 }
 
 /* hwnd can take activation in place of the disabled window foreground: an enabled, visible,
- * not minimized top-level window of the same thread */
-static BOOL can_replace_disabled_foreground( HWND hwnd, HWND foreground )
+ * not minimized top-level window, of the same thread unless any_thread is set */
+static BOOL can_replace_disabled_foreground( HWND hwnd, HWND foreground, BOOL any_thread )
 {
     if (!hwnd || hwnd == foreground || hwnd == NtUserGetDesktopWindow()) return FALSE;
     if (NtUserGetAncestor( hwnd, GA_ROOT ) != hwnd) return FALSE;
-    if (NtUserGetWindowThread( hwnd, NULL ) != NtUserGetWindowThread( foreground, NULL )) return FALSE;
+    if (!any_thread && NtUserGetWindowThread( hwnd, NULL ) != NtUserGetWindowThread( foreground, NULL )) return FALSE;
     if (!NtUserIsWindowVisible( hwnd ) || !NtUserIsWindowEnabled( hwnd )) return FALSE;
     if (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MINIMIZE) return FALSE;
     if (NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_NOACTIVATE) return FALSE;
@@ -1851,9 +1851,18 @@ static HWND redirect_disabled_foreground( HWND foreground, HWND old_foreground )
 
     if (NtUserIsWindowEnabled( foreground )) return foreground;
 
+    /* an owned popup is the window Windows would activate, whatever its thread */
     popup = NtUserGetLastActivePopup( foreground );
-    if (can_replace_disabled_foreground( popup, foreground )) target = popup;
-    else if (can_replace_disabled_foreground( old_foreground, foreground )) target = old_foreground;
+    if (can_replace_disabled_foreground( popup, foreground, TRUE )) target = popup;
+    else if (can_replace_disabled_foreground( old_foreground, foreground, FALSE )) target = old_foreground;
+    else
+    {
+        /* a modal without an owner, such as a dialog shown while no window was active: take the
+         * topmost window of the thread that can be activated */
+        HWND hwnd = NtUserGetWindowRelative( NtUserGetDesktopWindow(), GW_CHILD );
+        for (; hwnd && !target; hwnd = NtUserGetWindowRelative( hwnd, GW_HWNDNEXT ))
+            if (can_replace_disabled_foreground( hwnd, foreground, FALSE )) target = hwnd;
+    }
 
     TRACE( "disabled window %p activated, redirecting to %p\n", foreground, target );
     if (!target) return 0;
