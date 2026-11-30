@@ -732,6 +732,7 @@ extern void window_wm_normal_hints_notify( struct x11drv_win_data *data, unsigne
 extern void window_configure_notify( struct x11drv_win_data *data, unsigned long serial, const RECT *rect );
 
 extern void set_net_active_window( HWND hwnd, HWND previous );
+extern HWND activate_disabled_window_popup( HWND hwnd, HWND old_foreground, BOOL always );
 extern Window get_net_active_window( Display *display );
 extern void net_active_window_notify( unsigned long serial, Window window, Time time );
 extern void net_active_window_init( struct x11drv_thread_data *data );

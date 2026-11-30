@@ -1841,15 +1841,17 @@ static BOOL can_replace_disabled_foreground( HWND hwnd, HWND foreground, BOOL an
     return TRUE;
 }
 
-/* The window manager activated a disabled window, for instance the owner of a modal dialog the
- * user clicked on. Windows never activates a disabled window: the click goes to its enabled
- * popup, or nothing changes. Pick that window, ask the window manager to activate it, which also
- * raises it back above the disabled one, and return the window to make foreground (0 for none). */
-static HWND redirect_disabled_foreground( HWND foreground, HWND old_foreground )
+/* The window manager activated the disabled window hwnd, for instance the owner of a modal
+ * dialog the user clicked on. Windows never activates a disabled window: the click goes to its
+ * enabled popup, or nothing changes. Pick that window and ask the window manager to activate it,
+ * which also raises it back above the disabled one. With always, send the request even when one
+ * for the same window looks pending or done: the window manager may have raised the disabled
+ * window since without telling us. Returns the window picked, or 0. */
+HWND activate_disabled_window_popup( HWND foreground, HWND old_foreground, BOOL always )
 {
+    struct x11drv_thread_data *data = x11drv_thread_data();
     HWND target = 0, popup;
-
-    if (NtUserIsWindowEnabled( foreground )) return foreground;
+    Window window;
 
     /* an owned popup is the window Windows would activate, whatever its thread */
     popup = NtUserGetLastActivePopup( foreground );
@@ -1865,9 +1867,21 @@ static HWND redirect_disabled_foreground( HWND foreground, HWND old_foreground )
     }
 
     TRACE( "disabled window %p activated, redirecting to %p\n", foreground, target );
-    if (!target) return 0;
+    if (!target || !(window = X11DRV_get_whole_window( target ))) return 0;
+
+    if (always) data->pending_state.net_active_window = None;
     set_net_active_window( target, foreground );
-    XFlush( x11drv_thread_data()->display );
+    XFlush( data->display );
+    return target;
+}
+
+/* the window to make foreground when the window manager activated foreground (0 for none) */
+static HWND redirect_disabled_foreground( HWND foreground, HWND old_foreground )
+{
+    HWND target;
+
+    if (NtUserIsWindowEnabled( foreground )) return foreground;
+    target = activate_disabled_window_popup( foreground, old_foreground, FALSE );
     return target == old_foreground ? 0 : target;
 }
 
