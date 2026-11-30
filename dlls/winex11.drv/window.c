@@ -1828,6 +1828,40 @@ static void window_request_desired_state( struct x11drv_win_data *data )
     window_set_config( data, data->desired_state.rect, FALSE );
 }
 
+/* hwnd can take activation in place of the disabled window foreground: an enabled, visible,
+ * not minimized top-level window of the same thread */
+static BOOL can_replace_disabled_foreground( HWND hwnd, HWND foreground )
+{
+    if (!hwnd || hwnd == foreground || hwnd == NtUserGetDesktopWindow()) return FALSE;
+    if (NtUserGetAncestor( hwnd, GA_ROOT ) != hwnd) return FALSE;
+    if (NtUserGetWindowThread( hwnd, NULL ) != NtUserGetWindowThread( foreground, NULL )) return FALSE;
+    if (!NtUserIsWindowVisible( hwnd ) || !NtUserIsWindowEnabled( hwnd )) return FALSE;
+    if (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MINIMIZE) return FALSE;
+    if (NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_NOACTIVATE) return FALSE;
+    return TRUE;
+}
+
+/* The window manager activated a disabled window, for instance the owner of a modal dialog the
+ * user clicked on. Windows never activates a disabled window: the click goes to its enabled
+ * popup, or nothing changes. Pick that window, ask the window manager to activate it, which also
+ * raises it back above the disabled one, and return the window to make foreground (0 for none). */
+static HWND redirect_disabled_foreground( HWND foreground, HWND old_foreground )
+{
+    HWND target = 0, popup;
+
+    if (NtUserIsWindowEnabled( foreground )) return foreground;
+
+    popup = NtUserGetLastActivePopup( foreground );
+    if (can_replace_disabled_foreground( popup, foreground )) target = popup;
+    else if (can_replace_disabled_foreground( old_foreground, foreground )) target = old_foreground;
+
+    TRACE( "disabled window %p activated, redirecting to %p\n", foreground, target );
+    if (!target) return 0;
+    set_net_active_window( target, foreground );
+    XFlush( x11drv_thread_data()->display );
+    return target == old_foreground ? 0 : target;
+}
+
 /***********************************************************************
  *      GetWindowStateUpdates   (X11DRV.@)
  */
@@ -1858,6 +1892,7 @@ BOOL X11DRV_GetWindowStateUpdates( HWND hwnd, UINT *state_cmd, UINT *swp_flags, 
     {
         *foreground = hwnd_from_window( thread_data->display, thread_data->current_state.net_active_window );
         if (*foreground == old_foreground) *foreground = 0;
+        if (*foreground) *foreground = redirect_disabled_foreground( *foreground, old_foreground );
     }
 
     if ((data = get_win_data( hwnd )))
