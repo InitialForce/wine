@@ -631,6 +631,14 @@ static void handle_wm_protocols( HWND hwnd, XClientMessageEvent *event )
             set_focus( event->display, hwnd, event_time );
             return;
         }
+        /* a disabled window, such as the owner of a modal dialog: give the focus to the dialog,
+         * and have the window manager activate and raise it, not only take the X focus. One
+         * request per WM_TAKE_FOCUS, sent even if the dialog already looks active. */
+        if (!NtUserIsWindowEnabled( hwnd ) && (hwnd = activate_disabled_window_popup( hwnd, foreground, TRUE )))
+        {
+            set_focus( event->display, hwnd, event_time );
+            return;
+        }
         /* try to find some other window to give the focus to */
         hwnd = get_focus();
         if (hwnd) hwnd = NtUserGetAncestor( hwnd, GA_ROOT );
