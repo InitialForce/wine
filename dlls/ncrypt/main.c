@@ -124,7 +124,7 @@ static struct object_property *get_object_property(struct object *object, const 
     for (i = 0; i < object->num_properties; i++)
     {
         struct object_property *property = &object->properties[i];
-        if (!lstrcmpW(property->key, name)) return property;
+        if (property->key && !lstrcmpW(property->key, name)) return property;
     }
     return NULL;
 }
@@ -186,68 +186,105 @@ static SECURITY_STATUS set_object_property(struct object *object, const WCHAR *n
     return ERROR_SUCCESS;
 }
 
+/* Releases the properties, and the provider reference a key holds, then the object itself. */
+static void free_object(struct object *object)
+{
+    unsigned int i;
+
+    for (i = 0; i < object->num_properties; i++)
+    {
+        if (object->properties[i].key && object->properties[i].value &&
+            !wcscmp(object->properties[i].key, NCRYPT_PROVIDER_HANDLE_PROPERTY))
+            NCryptFreeObject(*(NCRYPT_HANDLE *)object->properties[i].value);
+
+        free(object->properties[i].key);
+        free(object->properties[i].value);
+    }
+    free(object->properties);
+    free(object);
+}
+
+/* Frees a key that failed half way through being built, with its BCrypt key if it has one. */
+static void free_partial_key(struct key *key)
+{
+    if (key->handle) BCryptDestroyKey(key->handle);
+    free_object(&key->obj);
+}
+
 static struct key *create_key_object(enum algid algid, NCRYPT_PROV_HANDLE provider)
 {
     NCRYPT_SUPPORTED_LENGTHS supported_lengths = {512, 16384, 8, 1024};
+    DWORD block_length = 128, signature_length = 128, export_policy = 0, usage = NCRYPT_ALLOW_ALL_USAGES, key_type = 0;
+    const WCHAR *alg_name;
+    DWORD alg_name_size;
     struct key *key;
-    DWORD dw_value;
-
-    if (!(key = allocate_key())) return NULL;
 
     switch (algid)
     {
     case RSA:
-        key->algid = RSA;
-        set_object_property(&key->obj, NCRYPT_ALGORITHM_PROPERTY, (BYTE *)BCRYPT_RSA_ALGORITHM,
-                            sizeof(BCRYPT_RSA_ALGORITHM));
-        set_object_property(&key->obj, NCRYPT_ALGORITHM_GROUP_PROPERTY, (BYTE *)BCRYPT_RSA_ALGORITHM,
-                            sizeof(BCRYPT_RSA_ALGORITHM));
-        set_object_property(&key->obj, NCRYPT_LENGTHS_PROPERTY, (BYTE *)&supported_lengths,
-                            sizeof(supported_lengths));
-        dw_value = 128;
-        set_object_property(&key->obj, NCRYPT_BLOCK_LENGTH_PROPERTY, (BYTE *)&dw_value, sizeof(dw_value));
-        dw_value = 128;
-        set_object_property(&key->obj, BCRYPT_SIGNATURE_LENGTH, (BYTE *)&dw_value, sizeof(dw_value));
+        alg_name = BCRYPT_RSA_ALGORITHM;
+        alg_name_size = sizeof(BCRYPT_RSA_ALGORITHM);
         break;
-
     case ECDSA_P256:
-        key->algid = ECDSA_P256;
-        set_object_property(&key->obj, NCRYPT_ALGORITHM_PROPERTY, (BYTE *)BCRYPT_ECDSA_P256_ALGORITHM,
-                            sizeof(BCRYPT_ECDSA_P256_ALGORITHM));
-        set_object_property(&key->obj, NCRYPT_ALGORITHM_GROUP_PROPERTY, (BYTE *)BCRYPT_ECDSA_ALGORITHM,
-                            sizeof(BCRYPT_ECDSA_ALGORITHM));
+        alg_name = BCRYPT_ECDSA_P256_ALGORITHM;
+        alg_name_size = sizeof(BCRYPT_ECDSA_P256_ALGORITHM);
         break;
-
     case ECDSA_P384:
-        key->algid = ECDSA_P384;
-        set_object_property(&key->obj, NCRYPT_ALGORITHM_PROPERTY, (BYTE *)BCRYPT_ECDSA_P384_ALGORITHM,
-                            sizeof(BCRYPT_ECDSA_P384_ALGORITHM));
-        set_object_property(&key->obj, NCRYPT_ALGORITHM_GROUP_PROPERTY, (BYTE *)BCRYPT_ECDSA_ALGORITHM,
-                            sizeof(BCRYPT_ECDSA_ALGORITHM));
+        alg_name = BCRYPT_ECDSA_P384_ALGORITHM;
+        alg_name_size = sizeof(BCRYPT_ECDSA_P384_ALGORITHM);
         break;
-
     case ECDSA_P521:
-        key->algid = ECDSA_P521;
-        set_object_property(&key->obj, NCRYPT_ALGORITHM_PROPERTY, (BYTE *)BCRYPT_ECDSA_P521_ALGORITHM,
-                            sizeof(BCRYPT_ECDSA_P521_ALGORITHM));
-        set_object_property(&key->obj, NCRYPT_ALGORITHM_GROUP_PROPERTY, (BYTE *)BCRYPT_ECDSA_ALGORITHM,
-                            sizeof(BCRYPT_ECDSA_ALGORITHM));
+        alg_name = BCRYPT_ECDSA_P521_ALGORITHM;
+        alg_name_size = sizeof(BCRYPT_ECDSA_P521_ALGORITHM);
         break;
-
     default:
         ERR("Invalid algid %#x\n", algid);
         return NULL;
     }
 
-    dw_value = 0;
-    set_object_property(&key->obj, NCRYPT_EXPORT_POLICY_PROPERTY, (BYTE *)&dw_value, sizeof(dw_value));
-    dw_value = NCRYPT_ALLOW_ALL_USAGES;
-    set_object_property(&key->obj, NCRYPT_KEY_USAGE_PROPERTY, (BYTE *)&dw_value, sizeof(dw_value));
-    dw_value = 0;
-    set_object_property(&key->obj, NCRYPT_KEY_TYPE_PROPERTY, (BYTE *)&dw_value, sizeof(dw_value));
+    if (!(key = allocate_key())) return NULL;
+    key->algid = algid;
+
+    if (set_object_property(&key->obj, NCRYPT_ALGORITHM_PROPERTY, (BYTE *)alg_name, alg_name_size)) goto fail;
+    if (algid == RSA)
+    {
+        if (set_object_property(&key->obj, NCRYPT_ALGORITHM_GROUP_PROPERTY, (BYTE *)BCRYPT_RSA_ALGORITHM,
+                                sizeof(BCRYPT_RSA_ALGORITHM))) goto fail;
+        if (set_object_property(&key->obj, NCRYPT_LENGTHS_PROPERTY, (BYTE *)&supported_lengths,
+                                sizeof(supported_lengths))) goto fail;
+        if (set_object_property(&key->obj, NCRYPT_BLOCK_LENGTH_PROPERTY, (BYTE *)&block_length,
+                                sizeof(block_length))) goto fail;
+        if (set_object_property(&key->obj, BCRYPT_SIGNATURE_LENGTH, (BYTE *)&signature_length,
+                                sizeof(signature_length))) goto fail;
+    }
+    else if (set_object_property(&key->obj, NCRYPT_ALGORITHM_GROUP_PROPERTY, (BYTE *)BCRYPT_ECDSA_ALGORITHM,
+                                 sizeof(BCRYPT_ECDSA_ALGORITHM))) goto fail;
+
+    if (set_object_property(&key->obj, NCRYPT_EXPORT_POLICY_PROPERTY, (BYTE *)&export_policy,
+                            sizeof(export_policy))) goto fail;
+    if (set_object_property(&key->obj, NCRYPT_KEY_USAGE_PROPERTY, (BYTE *)&usage, sizeof(usage))) goto fail;
+    if (set_object_property(&key->obj, NCRYPT_KEY_TYPE_PROPERTY, (BYTE *)&key_type, sizeof(key_type))) goto fail;
+    /* The reference is taken only once the property that free_object releases it through exists. */
+    if (set_object_property(&key->obj, NCRYPT_PROVIDER_HANDLE_PROPERTY, (BYTE *)&provider, sizeof(provider)))
+        goto fail;
     provider_addref(provider);
-    set_object_property(&key->obj, NCRYPT_PROVIDER_HANDLE_PROPERTY, (BYTE *)&provider, sizeof(provider));
     return key;
+
+fail:
+    ERR("Error allocating memory\n");
+    free_object(&key->obj);
+    return NULL;
+}
+
+/* Records the length of a key whose BCrypt key exists; on failure frees the whole key. */
+static SECURITY_STATUS set_key_length(struct key *key, DWORD bitlen)
+{
+    SECURITY_STATUS ret;
+
+    if ((ret = set_object_property(&key->obj, NCRYPT_LENGTH_PROPERTY, (BYTE *)&bitlen, sizeof(bitlen))) ||
+        (ret = set_object_property(&key->obj, BCRYPT_PUBLIC_KEY_LENGTH, (BYTE *)&bitlen, sizeof(bitlen))))
+        free_partial_key(key);
+    return ret;
 }
 
 SECURITY_STATUS WINAPI NCryptCreatePersistedKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_HANDLE *handle,
@@ -256,6 +293,7 @@ SECURITY_STATUS WINAPI NCryptCreatePersistedKey(NCRYPT_PROV_HANDLE provider, NCR
     struct key *key;
     DWORD bitlen;
     NTSTATUS status;
+    SECURITY_STATUS ret;
     BCRYPT_ALG_HANDLE alg;
 
     TRACE("(%#Ix, %p, %s, %s, %#lx, %#lx)\n", provider, handle, wine_dbgstr_w(algid), wine_dbgstr_w(name),
@@ -297,11 +335,10 @@ SECURITY_STATUS WINAPI NCryptCreatePersistedKey(NCRYPT_PROV_HANDLE provider, NCR
 
     if ((status = BCryptGenerateKeyPair(alg, &key->handle, bitlen, 0)))
     {
-        free(key);
+        free_object(&key->obj);
         return map_ntstatus(status);
     }
-    set_object_property(&key->obj, NCRYPT_LENGTH_PROPERTY, (BYTE *)&bitlen, sizeof(bitlen));
-    set_object_property(&key->obj, BCRYPT_PUBLIC_KEY_LENGTH, (BYTE *)&bitlen, sizeof(bitlen));
+    if ((ret = set_key_length(key, bitlen))) return ret;
 
     *handle = (NCRYPT_KEY_HANDLE)key;
     return ERROR_SUCCESS;
@@ -400,7 +437,6 @@ SECURITY_STATUS WINAPI NCryptFreeObject(NCRYPT_HANDLE handle)
 {
     struct object *object = (struct object *)handle;
     SECURITY_STATUS ret = STATUS_SUCCESS;
-    unsigned int i;
 
     TRACE("(%#Ix)\n", handle);
 
@@ -427,16 +463,7 @@ SECURITY_STATUS WINAPI NCryptFreeObject(NCRYPT_HANDLE handle)
         return NTE_INVALID_HANDLE;
     }
 
-    for (i = 0; i < object->num_properties; i++)
-    {
-        if (!wcscmp(object->properties[i].key, NCRYPT_PROVIDER_HANDLE_PROPERTY))
-            NCryptFreeObject(*(NCRYPT_HANDLE *)object->properties[i].value);
-
-        free(object->properties[i].key);
-        free(object->properties[i].value);
-    }
-    free(object->properties);
-    free(object);
+    free_object(object);
     return ret;
 }
 
@@ -450,7 +477,13 @@ SECURITY_STATUS WINAPI NCryptGetProperty(NCRYPT_HANDLE handle, const WCHAR *name
     if (flags) FIXME("flags %#lx not supported\n", flags);
 
     if (!object) return NTE_INVALID_HANDLE;
-    if (!(property = get_object_property(object, name))) return NTE_INVALID_PARAMETER;
+    if (!(property = get_object_property(object, name)))
+    {
+        /* A key from a blob with a named-curve magic has no curve name property on Windows. */
+        if (object->type == KEY && ((struct key *)object)->algid >= ECDSA_P256 && !wcscmp(name, BCRYPT_ECC_CURVE_NAME))
+            return NTE_NOT_FOUND;
+        return NTE_INVALID_PARAMETER;
+    }
 
     *result = property->value_size;
     if (!output) return ERROR_SUCCESS;
@@ -462,17 +495,149 @@ SECURITY_STATUS WINAPI NCryptGetProperty(NCRYPT_HANDLE handle, const WCHAR *name
     return ERROR_SUCCESS;
 }
 
-static const WCHAR *params_curve_name(const NCryptBufferDesc *params)
+/* The named curves CNG knows. */
+static const WCHAR *const known_curves[] =
 {
-    ULONG i;
+    L"brainpoolP160r1", L"brainpoolP160t1", L"brainpoolP192r1", L"brainpoolP192t1", L"brainpoolP224r1",
+    L"brainpoolP224t1", L"brainpoolP256r1", L"brainpoolP256t1", L"brainpoolP320r1", L"brainpoolP320t1",
+    L"brainpoolP384r1", L"brainpoolP384t1", L"brainpoolP512r1", L"brainpoolP512t1", L"curve25519",
+    L"ec192wapi", L"nistP192", L"nistP224", L"nistP256", L"nistP384", L"nistP521", L"numsP256t1",
+    L"numsP384t1", L"numsP512t1", L"secP160k1", L"secP160r1", L"secP160r2", L"secP192k1", L"secP192r1",
+    L"secP224k1", L"secP224r1", L"secP256k1", L"secP256r1", L"secP384r1", L"secP521r1", L"wtls12", L"wtls7",
+    L"wtls9", L"x962P192v1", L"x962P192v2", L"x962P192v3", L"x962P239v1", L"x962P239v2", L"x962P239v3",
+    L"x962P256v1",
+};
 
-    if (!params || !params->pBuffers) return NULL;
+/* The named curves a generic ECDSA blob can be imported on. */
+static const struct
+{
+    const WCHAR      *name;
+    enum algid        algid;
+    BCRYPT_ALG_HANDLE alg;
+    ULONG             public_magic;
+    ULONG             private_magic;
+    DWORD             key_size;
+    DWORD             bitlen;
+    const WCHAR      *curve_property;
+}
+ecdsa_curves[] =
+{
+    {L"nistP256", ECDSA_P256, BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P256_MAGIC,
+     BCRYPT_ECDSA_PRIVATE_P256_MAGIC, 32, 256, L"nistP256"},
+    {L"secP256r1", ECDSA_P256, BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P256_MAGIC,
+     BCRYPT_ECDSA_PRIVATE_P256_MAGIC, 32, 256, L"nistP256"},
+    {L"x962P256v1", ECDSA_P256, BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P256_MAGIC,
+     BCRYPT_ECDSA_PRIVATE_P256_MAGIC, 32, 256, L"nistP256"},
+    {L"nistP384", ECDSA_P384, BCRYPT_ECDSA_P384_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P384_MAGIC,
+     BCRYPT_ECDSA_PRIVATE_P384_MAGIC, 48, 384, L"nistP384"},
+    {L"secP384r1", ECDSA_P384, BCRYPT_ECDSA_P384_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P384_MAGIC,
+     BCRYPT_ECDSA_PRIVATE_P384_MAGIC, 48, 384, L"nistP384"},
+    {L"nistP521", ECDSA_P521, BCRYPT_ECDSA_P521_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P521_MAGIC,
+     BCRYPT_ECDSA_PRIVATE_P521_MAGIC, 66, 521, L"nistP521"},
+    {L"secP521r1", ECDSA_P521, BCRYPT_ECDSA_P521_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P521_MAGIC,
+     BCRYPT_ECDSA_PRIVATE_P521_MAGIC, 66, 521, L"nistP521"},
+};
+
+/* A generic ECC blob names its curve in the parameters, as .NET's ECDsaCng.ImportParameters passes it.
+ * A missing or malformed name, or a known curve Wine cannot import on, gives NTE_NOT_SUPPORTED, as on
+ * Windows; an unknown curve name gives NTE_INVALID_PARAMETER. On success *curve indexes ecdsa_curves. */
+static SECURITY_STATUS check_generic_curve_params(const NCryptBufferDesc *params, unsigned int *curve)
+{
+    const NCryptBuffer *buffer = NULL;
+    const WCHAR *name;
+    ULONG i, len;
+
+    if (!params || params->ulVersion != NCRYPTBUFFER_VERSION || !params->cBuffers || !params->pBuffers)
+        return NTE_NOT_SUPPORTED;
     for (i = 0; i < params->cBuffers; i++)
     {
-        if (params->pBuffers[i].BufferType == NCRYPTBUFFER_ECC_CURVE_NAME && params->pBuffers[i].pvBuffer)
-            return params->pBuffers[i].pvBuffer;
+        if (params->pBuffers[i].BufferType != NCRYPTBUFFER_ECC_CURVE_NAME) continue;
+        buffer = &params->pBuffers[i];
+        break;
     }
-    return NULL;
+    if (!buffer || !(name = buffer->pvBuffer) || !buffer->cbBuffer || buffer->cbBuffer % sizeof(WCHAR))
+        return NTE_NOT_SUPPORTED;
+    for (len = 0; len < buffer->cbBuffer / sizeof(WCHAR); len++) if (!name[len]) break;
+    if (len == buffer->cbBuffer / sizeof(WCHAR)) return NTE_NOT_SUPPORTED;
+
+    for (i = 0; i < ARRAY_SIZE(known_curves); i++) if (!wcsicmp(name, known_curves[i])) break;
+    if (i == ARRAY_SIZE(known_curves)) return NTE_INVALID_PARAMETER;
+    for (i = 0; i < ARRAY_SIZE(ecdsa_curves); i++)
+    {
+        if (wcsicmp(name, ecdsa_curves[i].name)) continue;
+        *curve = i;
+        return ERROR_SUCCESS;
+    }
+    return NTE_NOT_SUPPORTED;
+}
+
+static BOOL is_rsa_blob_type(const WCHAR *type)
+{
+    return !wcscmp(type, BCRYPT_RSAPUBLIC_BLOB) || !wcscmp(type, BCRYPT_RSAPRIVATE_BLOB) ||
+           !wcscmp(type, BCRYPT_RSAFULLPRIVATE_BLOB);
+}
+
+/* The status Windows returns for a blob with a named-curve magic under the given blob type, or ERROR_SUCCESS. */
+static SECURITY_STATUS check_named_curve_blob_type(const WCHAR *type, BOOL private)
+{
+    if (!type) return NTE_INVALID_PARAMETER;
+    if (is_rsa_blob_type(type)) return NTE_BAD_DATA;
+    if (private)
+    {
+        if (!wcscmp(type, BCRYPT_ECCPRIVATE_BLOB) || !wcscmp(type, BCRYPT_PRIVATE_KEY_BLOB)) return ERROR_SUCCESS;
+        return NTE_INVALID_PARAMETER;
+    }
+    if (!wcscmp(type, BCRYPT_ECCPUBLIC_BLOB) || !wcscmp(type, BCRYPT_PUBLIC_KEY_BLOB)) return ERROR_SUCCESS;
+    if (!wcscmp(type, BCRYPT_PRIVATE_KEY_BLOB) || !wcscmp(type, BCRYPT_ECCPRIVATE_BLOB)) return NTE_NOT_SUPPORTED;
+    return NTE_INVALID_PARAMETER;
+}
+
+/* The number of bits in a big-endian number, counted from its first non-zero bit. */
+static DWORD bit_length(const BYTE *value, DWORD size)
+{
+    DWORD i, bits;
+    BYTE top;
+
+    for (i = 0; i < size; i++) if (value[i]) break;
+    if (i == size) return 0;
+    for (top = value[i], bits = 0; top; top >>= 1) bits++;
+    return (size - i - 1) * 8 + bits;
+}
+
+/* Imports an ECDSA key from a blob with a named-curve magic. A key imported from a generic blob reports the
+ * algorithm "ECDSA" and its curve name, as on Windows; pass the name as curve_name, or NULL for a blob that
+ * had a named-curve magic. bitlen is the key length the key reports. */
+static SECURITY_STATUS import_ecdsa_key(NCRYPT_PROV_HANDLE provider, enum algid algid, BCRYPT_ALG_HANDLE alg,
+                                        BOOL private, const WCHAR *curve_name, DWORD bitlen, BYTE *data,
+                                        DWORD datasize, struct key **ret_key)
+{
+    SECURITY_STATUS ret;
+    NTSTATUS status;
+    struct key *key;
+
+    if (!(key = create_key_object(algid, provider))) return NTE_NO_MEMORY;
+
+    status = BCryptImportKeyPair(alg, NULL, private ? BCRYPT_ECCPRIVATE_BLOB : BCRYPT_ECCPUBLIC_BLOB,
+                                 &key->handle, data, datasize, 0);
+    if (status != STATUS_SUCCESS)
+    {
+        WARN("Error importing key pair %#lx\n", status);
+        free_object(&key->obj);
+        return map_ntstatus(status);
+    }
+
+    if (curve_name &&
+        ((ret = set_object_property(&key->obj, NCRYPT_ALGORITHM_PROPERTY, (BYTE *)BCRYPT_ECDSA_ALGORITHM,
+                                    sizeof(BCRYPT_ECDSA_ALGORITHM))) ||
+         (ret = set_object_property(&key->obj, BCRYPT_ECC_CURVE_NAME, (BYTE *)curve_name,
+                                    (wcslen(curve_name) + 1) * sizeof(WCHAR)))))
+    {
+        free_partial_key(key);
+        return ret;
+    }
+    if ((ret = set_key_length(key, bitlen))) return ret;
+    *ret_key = key;
+    return ERROR_SUCCESS;
 }
 
 SECURITY_STATUS WINAPI NCryptImportKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_HANDLE decrypt_key,
@@ -480,11 +645,9 @@ SECURITY_STATUS WINAPI NCryptImportKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_H
                                        BYTE *data, DWORD datasize, DWORD flags)
 {
     BCRYPT_KEY_BLOB *header = (BCRYPT_KEY_BLOB *)data;
+    SECURITY_STATUS ret;
     struct key *key;
-    NTSTATUS status;
-    ULONG bitlen, i, magic;
-    BCRYPT_ALG_HANDLE alg;
-    BYTE *blob = data, *copy = NULL;
+    ULONG i;
 
     TRACE("(%#Ix, %#Ix, %s, %p, %p, %p, %lu, %#lx)\n", provider, decrypt_key, wine_dbgstr_w(type),
           params, handle, data, datasize, flags);
@@ -494,7 +657,7 @@ SECURITY_STATUS WINAPI NCryptImportKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_H
         FIXME("Key blob decryption not implemented\n");
         return NTE_NOT_SUPPORTED;
     }
-    if (params)
+    if (params && params->pBuffers)
     {
         for (i = 0; i < params->cBuffers; i++)
             if (params->pBuffers[i].BufferType != NCRYPTBUFFER_ECC_CURVE_NAME)
@@ -509,7 +672,11 @@ SECURITY_STATUS WINAPI NCryptImportKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_H
         WARN("Invalid flags %#lx\n", flags);
         return NTE_BAD_FLAGS;
     }
-    if (!header) return NTE_INVALID_PARAMETER;
+    if (!header || datasize < sizeof(*header))
+    {
+        WARN("Blob of %lu bytes is too small\n", datasize);
+        return NTE_INVALID_PARAMETER;
+    }
 
     switch (header->Magic)
     {
@@ -518,95 +685,87 @@ SECURITY_STATUS WINAPI NCryptImportKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_H
     case BCRYPT_RSAPUBLIC_MAGIC:
     {
         BCRYPT_RSAKEY_BLOB *rsablob = (BCRYPT_RSAKEY_BLOB *)data;
+        NTSTATUS status;
+
         if (!(key = create_key_object(RSA, provider))) return NTE_NO_MEMORY;
-        alg = BCRYPT_RSA_ALG_HANDLE;
-        bitlen = rsablob->BitLength;
+        status = BCryptImportKeyPair(BCRYPT_RSA_ALG_HANDLE, NULL, type, &key->handle, data, datasize, 0);
+        if (status != STATUS_SUCCESS)
+        {
+            WARN("Error importing key pair %#lx\n", status);
+            free_object(&key->obj);
+            return map_ntstatus(status);
+        }
+        if ((ret = set_key_length(key, rsablob->BitLength))) return ret;
         break;
     }
     case BCRYPT_ECDSA_PUBLIC_P256_MAGIC:
     case BCRYPT_ECDSA_PRIVATE_P256_MAGIC:
-    {
-        if (!(key = create_key_object(ECDSA_P256, provider))) return NTE_NO_MEMORY;
-        alg = BCRYPT_ECDSA_P256_ALG_HANDLE;
-        bitlen = 256;
-        break;
-    }
     case BCRYPT_ECDSA_PUBLIC_P384_MAGIC:
     case BCRYPT_ECDSA_PRIVATE_P384_MAGIC:
-    {
-        if (!(key = create_key_object(ECDSA_P384, provider))) return NTE_NO_MEMORY;
-        alg = BCRYPT_ECDSA_P384_ALG_HANDLE;
-        bitlen = 384;
-        break;
-    }
     case BCRYPT_ECDSA_PUBLIC_P521_MAGIC:
     case BCRYPT_ECDSA_PRIVATE_P521_MAGIC:
     {
-        if (!(key = create_key_object(ECDSA_P521, provider))) return NTE_NO_MEMORY;
-        alg = BCRYPT_ECDSA_P521_ALG_HANDLE;
-        bitlen = 521;
+        /* Windows ignores the parameters for a blob that names its curve in the magic. */
+        BOOL private = header->Magic == BCRYPT_ECDSA_PRIVATE_P256_MAGIC ||
+                       header->Magic == BCRYPT_ECDSA_PRIVATE_P384_MAGIC ||
+                       header->Magic == BCRYPT_ECDSA_PRIVATE_P521_MAGIC;
+
+        for (i = 0; i < ARRAY_SIZE(ecdsa_curves); i++)
+            if (header->Magic == ecdsa_curves[i].public_magic || header->Magic == ecdsa_curves[i].private_magic)
+                break;
+        if ((ret = check_named_curve_blob_type(type, private)))
+        {
+            WARN("Blob type %s does not fit magic %#lx\n", wine_dbgstr_w(type), header->Magic);
+            return ret;
+        }
+        if ((ret = import_ecdsa_key(provider, ecdsa_curves[i].algid, ecdsa_curves[i].alg, private, NULL,
+                                    ecdsa_curves[i].bitlen, data, datasize, &key))) return ret;
         break;
     }
     case BCRYPT_ECDSA_PUBLIC_GENERIC_MAGIC:
     case BCRYPT_ECDSA_PRIVATE_GENERIC_MAGIC:
     {
-        /* .NET's ECDsaCng.ImportParameters sends a generic blob and names the curve in params. */
         BOOL private = header->Magic == BCRYPT_ECDSA_PRIVATE_GENERIC_MAGIC;
-        const WCHAR *curve = params_curve_name(params);
-        BCRYPT_ECCKEY_BLOB *ecc = (BCRYPT_ECCKEY_BLOB *)data;
-        enum algid algid;
+        DWORD public_size, size = datasize, bitlen;
+        BCRYPT_ECCKEY_BLOB *copy;
+        unsigned int curve;
 
-        if (!curve || datasize < sizeof(*ecc))
+        if (!type) return NTE_INVALID_PARAMETER;
+        if (is_rsa_blob_type(type)) return NTE_BAD_DATA;
+        if ((ret = check_generic_curve_params(params, &curve)))
         {
-            FIXME("Generic ECDSA key without a curve name\n");
+            WARN("Unsupported curve parameters for a generic ECDSA blob\n");
+            return ret;
+        }
+        /* Windows imports a generic private blob as a public one under BCRYPT_ECCPUBLIC_BLOB. Whether it keeps
+         * the private part is not known; this keeps only the public part. */
+        if (!wcscmp(type, BCRYPT_ECCPUBLIC_BLOB)) private = FALSE;
+        else if (!private || wcscmp(type, BCRYPT_ECCPRIVATE_BLOB))
+        {
+            WARN("Blob type %s does not fit magic %#lx\n", wine_dbgstr_w(type), header->Magic);
             return NTE_NOT_SUPPORTED;
         }
-        if ((!wcsicmp(curve, BCRYPT_ECC_CURVE_NISTP256) || !wcsicmp(curve, BCRYPT_ECC_CURVE_SECP256R1)) && ecc->cbKey == 32)
-        {
-            algid = ECDSA_P256; alg = BCRYPT_ECDSA_P256_ALG_HANDLE; bitlen = 256;
-            magic = private ? BCRYPT_ECDSA_PRIVATE_P256_MAGIC : BCRYPT_ECDSA_PUBLIC_P256_MAGIC;
-        }
-        else if ((!wcsicmp(curve, L"nistP384") || !wcsicmp(curve, BCRYPT_ECC_CURVE_SECP384R1)) && ecc->cbKey == 48)
-        {
-            algid = ECDSA_P384; alg = BCRYPT_ECDSA_P384_ALG_HANDLE; bitlen = 384;
-            magic = private ? BCRYPT_ECDSA_PRIVATE_P384_MAGIC : BCRYPT_ECDSA_PUBLIC_P384_MAGIC;
-        }
-        else if ((!wcsicmp(curve, L"nistP521") || !wcsicmp(curve, BCRYPT_ECC_CURVE_SECP521R1)) && ecc->cbKey == 66)
-        {
-            algid = ECDSA_P521; alg = BCRYPT_ECDSA_P521_ALG_HANDLE; bitlen = 521;
-            magic = private ? BCRYPT_ECDSA_PRIVATE_P521_MAGIC : BCRYPT_ECDSA_PUBLIC_P521_MAGIC;
-        }
-        else
-        {
-            FIXME("Unsupported curve %s\n", debugstr_w(curve));
+        if (datasize < sizeof(*copy) || ((BCRYPT_ECCKEY_BLOB *)data)->cbKey != ecdsa_curves[curve].key_size)
             return NTE_NOT_SUPPORTED;
-        }
-        if (!(copy = malloc(datasize))) return NTE_NO_MEMORY;
-        memcpy(copy, data, datasize);
-        ((BCRYPT_ECCKEY_BLOB *)copy)->dwMagic = magic;
-        blob = copy;
-        if (!(key = create_key_object(algid, provider)))
-        {
-            free(copy);
-            return NTE_NO_MEMORY;
-        }
+        public_size = sizeof(*copy) + 2 * ecdsa_curves[curve].key_size;
+        if (!private && size > public_size) size = public_size;
+        if (!(copy = malloc(size))) return NTE_NO_MEMORY;
+        memcpy(copy, data, size);
+        copy->dwMagic = private ? ecdsa_curves[curve].private_magic : ecdsa_curves[curve].public_magic;
+        /* Windows reports the bit length of X as the length of a key from a generic private blob. */
+        bitlen = ecdsa_curves[curve].bitlen;
+        if (private && size >= sizeof(*copy) + ecdsa_curves[curve].key_size)
+            bitlen = bit_length((BYTE *)(copy + 1), ecdsa_curves[curve].key_size);
+        ret = import_ecdsa_key(provider, ecdsa_curves[curve].algid, ecdsa_curves[curve].alg, private,
+                               ecdsa_curves[curve].curve_property, bitlen, (BYTE *)copy, size, &key);
+        free(copy);
+        if (ret) return ret;
         break;
     }
     default:
         FIXME("Unhandled key magic %#lx\n", header->Magic);
         return NTE_INVALID_PARAMETER;
     }
-
-    status = BCryptImportKeyPair(alg, NULL, type, &key->handle, blob, datasize, 0);
-    free(copy);
-    if (status)
-    {
-        free(key);
-        return map_ntstatus(status);
-    }
-
-    set_object_property(&key->obj, NCRYPT_LENGTH_PROPERTY, (BYTE *)&bitlen, sizeof(bitlen));
-    set_object_property(&key->obj, BCRYPT_PUBLIC_KEY_LENGTH, (BYTE *)&bitlen, sizeof(bitlen));
 
     *handle = (NCRYPT_KEY_HANDLE)key;
     return ERROR_SUCCESS;
