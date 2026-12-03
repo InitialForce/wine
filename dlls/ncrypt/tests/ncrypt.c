@@ -18,6 +18,7 @@
  */
 
 #include <stdarg.h>
+#include <stdio.h>
 #include <windef.h>
 #include <winbase.h>
 #include <ncrypt.h>
@@ -911,27 +912,360 @@ static void test_NCryptImportKey(void)
     ok(!wcscmp((const WCHAR *)buffer, L"ECDSA"), "got %s\n", wine_dbgstr_w((const WCHAR *)buffer));
     NCryptFreeObject(key2);
 
-    /* .NET's ECDsaCng.ImportParameters sends a generic blob and names the curve in the parameters. */
-    {
-        NCryptBuffer curve_buffer = { sizeof(L"nistP256"), NCRYPTBUFFER_ECC_CURVE_NAME, (void *)L"nistP256" };
-        NCryptBufferDesc curve_params = { BCRYPTBUFFER_VERSION, 1, &curve_buffer };
+    NCryptDeleteKey(key, 0);
+    NCryptFreeObject(prov);
+}
 
-        size = 0;
-        ret = NCryptExportKey(key, 0, BCRYPT_ECCPUBLIC_BLOB, NULL, buffer, sizeof(buffer), &size, 0);
-        ok(!ret, "got %#lx\n", ret);
-        ((BCRYPT_ECCKEY_BLOB *)buffer)->dwMagic = BCRYPT_ECDSA_PUBLIC_GENERIC_MAGIC;
-        key2 = 0;
-        ret = NCryptImportKey(prov, 0, BCRYPT_ECCPUBLIC_BLOB, &curve_params, &key2, buffer, size, 0);
-        ok(!ret, "got %#lx\n", ret);
-        size = 0;
-        memset(buffer, 0, sizeof(buffer));
-        ret = NCryptGetProperty(key2, NCRYPT_ALGORITHM_PROPERTY, buffer, sizeof(buffer), &size, 0);
-        ok(!ret, "got %#lx\n", ret);
-        ok(!wcscmp((const WCHAR *)buffer, L"ECDSA_P256"), "got %s\n", wine_dbgstr_w((const WCHAR *)buffer));
+/* Fixed P-256 key pairs. Each array holds X, Y and d, big-endian, 32 bytes each. */
+/* X, Y and d, big-endian; bit lengths 256, 256 and 256 */
+static const BYTE p256_key_full[] =
+{
+    0xc0, 0xd6, 0x9f, 0x40, 0x23, 0x85, 0x1b, 0xa6, 0x1e, 0xc3, 0x66, 0x19, 0xc7, 0x49, 0x79, 0x37,
+    0xfd, 0x74, 0xb0, 0x46, 0xe7, 0xc7, 0x17, 0x8a, 0x4e, 0xa0, 0x59, 0x0a, 0x7e, 0xd4, 0xaf, 0x3e,
+    0xdf, 0xf4, 0xab, 0xc6, 0xfc, 0x29, 0x4f, 0x84, 0xc1, 0x9a, 0x70, 0x36, 0x7e, 0x37, 0xd6, 0x7a,
+    0x86, 0x68, 0x4a, 0xb0, 0x90, 0x02, 0x30, 0x18, 0x96, 0xa2, 0x72, 0x0c, 0x0e, 0x12, 0x4d, 0xf9,
+    0xc7, 0xe7, 0x26, 0x63, 0x0f, 0x41, 0x39, 0xe4, 0x87, 0x92, 0xe6, 0xd7, 0x67, 0x19, 0x22, 0x00,
+    0xda, 0x87, 0x2d, 0x62, 0x15, 0x6e, 0x34, 0x5b, 0x05, 0x1a, 0x8e, 0xc3, 0x84, 0x43, 0xc1, 0x1d,
+};
+
+/* X, Y and d, big-endian; bit lengths 256, 256 and 254 */
+static const BYTE p256_key_short_d[] =
+{
+    0xbb, 0x9f, 0x9a, 0x3f, 0xfe, 0xa7, 0x7e, 0x99, 0x4b, 0xa0, 0x00, 0xeb, 0xcf, 0xde, 0x48, 0xc8,
+    0x19, 0xad, 0xe6, 0x80, 0x47, 0xa9, 0x25, 0x5d, 0x46, 0x4e, 0xf2, 0x98, 0xd3, 0xdc, 0x2a, 0xa0,
+    0xab, 0xb9, 0xa1, 0x3d, 0xf2, 0xaf, 0x26, 0x17, 0x37, 0xf3, 0x82, 0xa7, 0xc1, 0x78, 0x36, 0xae,
+    0xb0, 0x49, 0x8e, 0xb1, 0x2e, 0x17, 0x00, 0x7f, 0x5e, 0xab, 0xd0, 0x9c, 0xd6, 0x5e, 0x05, 0xbd,
+    0x3c, 0x8a, 0x3b, 0x30, 0xe8, 0xe8, 0x46, 0xe5, 0x64, 0xa8, 0x0d, 0x48, 0xbb, 0x76, 0xba, 0xec,
+    0x9b, 0xee, 0x7c, 0xc4, 0x84, 0x89, 0x13, 0x10, 0xa4, 0xab, 0x18, 0xf1, 0x8f, 0x72, 0xb9, 0x32,
+};
+
+/* X, Y and d, big-endian; bit lengths 254, 256 and 256 */
+static const BYTE p256_key_short_x[] =
+{
+    0x26, 0x3f, 0x2e, 0xb3, 0x2f, 0x0a, 0x80, 0x5b, 0xb9, 0x7b, 0x3b, 0x24, 0xfb, 0x46, 0xbf, 0xa9,
+    0x72, 0x04, 0x4c, 0x5f, 0x01, 0x9e, 0x3f, 0x47, 0x25, 0x78, 0x36, 0xbb, 0x74, 0x38, 0xe7, 0xc7,
+    0xdb, 0xfb, 0xdc, 0xaa, 0x25, 0x40, 0xe9, 0xa9, 0x9b, 0x1d, 0x01, 0x66, 0x09, 0x47, 0x37, 0x00,
+    0xb4, 0x1c, 0x61, 0xbe, 0x62, 0x0c, 0x99, 0x0d, 0x7f, 0xae, 0x63, 0x3f, 0x16, 0x87, 0xab, 0x84,
+    0xca, 0x77, 0x6c, 0x0a, 0xd0, 0x3f, 0xe2, 0x45, 0x47, 0x35, 0x7d, 0xe0, 0xe0, 0x6a, 0xc2, 0xc3,
+    0xab, 0x76, 0xa1, 0x0a, 0x3c, 0x52, 0x5b, 0xf6, 0x8f, 0x9c, 0xea, 0x03, 0x34, 0x6c, 0x56, 0xd7,
+};
+
+/* X, Y and d, big-endian; bit lengths 256, 254 and 256 */
+static const BYTE p256_key_short_y[] =
+{
+    0xf0, 0x02, 0x23, 0x51, 0xb7, 0xee, 0xe7, 0x39, 0xd5, 0xb4, 0x9b, 0xd4, 0x0a, 0x2f, 0xde, 0xec,
+    0x77, 0x09, 0x7d, 0xfa, 0x0e, 0xc3, 0x61, 0xbd, 0x49, 0xf6, 0xf7, 0xf7, 0x08, 0x98, 0x62, 0x9d,
+    0x24, 0xef, 0xb0, 0x4f, 0x42, 0x58, 0x36, 0x02, 0x2e, 0x0f, 0xd2, 0xcb, 0xdd, 0x55, 0x40, 0x41,
+    0x28, 0xb7, 0x55, 0xea, 0xd0, 0x8c, 0x73, 0xd1, 0xad, 0xdf, 0x2b, 0x5d, 0x9e, 0x56, 0x24, 0x98,
+    0xe8, 0x7f, 0x87, 0xac, 0x51, 0xee, 0xd3, 0xe0, 0xb2, 0x69, 0x9e, 0x34, 0x0b, 0xf3, 0x1a, 0x81,
+    0x74, 0xda, 0x2d, 0x38, 0x25, 0x47, 0xee, 0x0a, 0xc9, 0x4e, 0xa5, 0x11, 0x59, 0x5b, 0x40, 0xae,
+};
+
+static void check_ecdsa_properties(NCRYPT_KEY_HANDLE key, BOOL generic, DWORD expected_length, const char *what)
+{
+    WCHAR name[32];
+    DWORD size, length;
+    SECURITY_STATUS ret;
+
+    size = 0;
+    memset(name, 0, sizeof(name));
+    ret = NCryptGetProperty(key, NCRYPT_ALGORITHM_PROPERTY, (BYTE *)name, sizeof(name), &size, 0);
+    ok(ret == ERROR_SUCCESS, "%s: got %#lx\n", what, ret);
+    ok(size == (generic ? sizeof(L"ECDSA") : sizeof(L"ECDSA_P256")), "%s: got %lu\n", what, size);
+    ok(!lstrcmpW(name, generic ? L"ECDSA" : L"ECDSA_P256"), "%s: got %s\n", what, wine_dbgstr_w(name));
+
+    size = 0;
+    memset(name, 0, sizeof(name));
+    ret = NCryptGetProperty(key, NCRYPT_ALGORITHM_GROUP_PROPERTY, (BYTE *)name, sizeof(name), &size, 0);
+    ok(ret == ERROR_SUCCESS, "%s: got %#lx\n", what, ret);
+    ok(size == sizeof(L"ECDSA"), "%s: got %lu\n", what, size);
+    ok(!lstrcmpW(name, L"ECDSA"), "%s: got %s\n", what, wine_dbgstr_w(name));
+
+    size = 0;
+    length = 0;
+    ret = NCryptGetProperty(key, NCRYPT_LENGTH_PROPERTY, (BYTE *)&length, sizeof(length), &size, 0);
+    ok(ret == ERROR_SUCCESS, "%s: got %#lx\n", what, ret);
+    ok(length == expected_length, "%s: got %lu\n", what, length);
+
+    size = 0;
+    memset(name, 0, sizeof(name));
+    ret = NCryptGetProperty(key, BCRYPT_ECC_CURVE_NAME, (BYTE *)name, sizeof(name), &size, 0);
+    if (generic)
+    {
+        ok(ret == ERROR_SUCCESS, "%s: got %#lx\n", what, ret);
+        ok(size == sizeof(L"nistP256"), "%s: got %lu\n", what, size);
+        ok(!lstrcmpW(name, L"nistP256"), "%s: got %s\n", what, wine_dbgstr_w(name));
+    }
+    else ok(ret == NTE_NOT_FOUND, "%s: got %#lx\n", what, ret);
+}
+
+/* Imports a blob and checks that the import does not change it. */
+static SECURITY_STATUS import_blob(NCRYPT_PROV_HANDLE prov, const WCHAR *type, NCryptBufferDesc *params, BYTE *blob,
+                                   DWORD size, NCRYPT_KEY_HANDLE *key, const char *what)
+{
+    BYTE copy[256];
+    SECURITY_STATUS ret;
+
+    if (size <= sizeof(copy)) memcpy(copy, blob, size);
+    *key = 0;
+    ret = NCryptImportKey(prov, 0, type, params, key, blob, size, 0);
+    if (size <= sizeof(copy)) ok(!memcmp(copy, blob, size), "%s: the import changed the blob\n", what);
+    return ret;
+}
+
+static void check_import(NCRYPT_PROV_HANDLE prov, const WCHAR *type, NCryptBufferDesc *params, BYTE *blob,
+                         DWORD size, BOOL generic, DWORD expected_length, const char *what)
+{
+    NCRYPT_KEY_HANDLE key;
+    SECURITY_STATUS ret;
+
+    ret = import_blob(prov, type, params, blob, size, &key, what);
+    ok(ret == ERROR_SUCCESS, "%s: got %#lx\n", what, ret);
+    if (ret != ERROR_SUCCESS) return;
+    check_ecdsa_properties(key, generic, expected_length, what);
+    NCryptFreeObject(key);
+}
+
+/* The trace line reports the status of every rejected import. */
+static void check_import_fails(NCRYPT_PROV_HANDLE prov, const WCHAR *type, NCryptBufferDesc *params, BYTE *blob,
+                               DWORD size, SECURITY_STATUS expected, const char *what)
+{
+    NCRYPT_KEY_HANDLE key;
+    SECURITY_STATUS ret;
+
+    ret = import_blob(prov, type, params, blob, size, &key, what);
+    trace("rejected import \"%s\": got %#lx\n", what, ret);
+    ok(ret == expected, "rejected import \"%s\": got %#lx\n", what, ret);
+    ok(!key, "rejected import \"%s\": got a key\n", what);
+    if (key) NCryptFreeObject(key);
+}
+
+/* Places the first size bytes of blob so that they end where a PAGE_NOACCESS page starts, so a read past
+ * size faults. A 0-byte blob points at the start of that page. */
+static void check_short_import_fails(NCRYPT_PROV_HANDLE prov, const WCHAR *type, const BYTE *blob, DWORD size,
+                                     SECURITY_STATUS expected, const char *what)
+{
+    SYSTEM_INFO info;
+    DWORD old_protect;
+    BYTE *pages;
+    BOOL ret;
+
+    GetSystemInfo(&info);
+    pages = VirtualAlloc(NULL, 2 * info.dwPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    ok(pages != NULL, "VirtualAlloc failed: %lu\n", GetLastError());
+    if (!pages) return;
+    ret = VirtualProtect(pages + info.dwPageSize, info.dwPageSize, PAGE_NOACCESS, &old_protect);
+    ok(ret, "VirtualProtect failed: %lu\n", GetLastError());
+    if (ret)
+    {
+        BYTE *end = pages + info.dwPageSize;
+
+        memcpy(end - size, blob, size);
+        check_import_fails(prov, type, NULL, end - size, size, expected, what);
+    }
+    VirtualFree(pages, 0, MEM_RELEASE);
+}
+
+/* The number of bits in a big-endian number, counted from its first non-zero bit. */
+static DWORD bit_length(const BYTE *value, DWORD size)
+{
+    DWORD i, bits;
+    BYTE top;
+
+    for (i = 0; i < size; i++) if (value[i]) break;
+    if (i == size) return 0;
+    for (top = value[i], bits = 0; top; top >>= 1) bits++;
+    return (size - i - 1) * 8 + bits;
+}
+
+/* Builds an ECC key blob from a fixed key pair; a public blob leaves out d. */
+static DWORD make_ecc_blob(BYTE *blob, ULONG magic, const BYTE *key, BOOL private)
+{
+    BCRYPT_ECCKEY_BLOB *header = (BCRYPT_ECCKEY_BLOB *)blob;
+    DWORD size = (private ? 3 : 2) * 32;
+
+    header->dwMagic = magic;
+    header->cbKey = 32;
+    memcpy(header + 1, key, size);
+    return sizeof(*header) + size;
+}
+
+static void test_ecdsa_p256_key(void)
+{
+    static const struct
+    {
+        const char *what;
+        ULONG version;
+        ULONG count;
+        ULONG type;
+        const WCHAR *name;
+        ULONG size;
+        SECURITY_STATUS generic_ret;
+    }
+    curve_params_tests[] =
+    {
+        {"valid name", BCRYPTBUFFER_VERSION, 1, NCRYPTBUFFER_ECC_CURVE_NAME, L"nistP256", sizeof(L"nistP256"), ERROR_SUCCESS},
+        {"unterminated name", BCRYPTBUFFER_VERSION, 1, NCRYPTBUFFER_ECC_CURVE_NAME, L"nistP256",
+         sizeof(L"nistP256") - sizeof(WCHAR), NTE_NOT_SUPPORTED},
+        {"zero length", BCRYPTBUFFER_VERSION, 1, NCRYPTBUFFER_ECC_CURVE_NAME, L"nistP256", 0, NTE_NOT_SUPPORTED},
+        {"odd length", BCRYPTBUFFER_VERSION, 1, NCRYPTBUFFER_ECC_CURVE_NAME, L"nistP256", sizeof(L"nistP256") - 1,
+         NTE_NOT_SUPPORTED},
+        {"wrong version", BCRYPTBUFFER_VERSION + 1, 1, NCRYPTBUFFER_ECC_CURVE_NAME, L"nistP256", sizeof(L"nistP256"),
+         NTE_NOT_SUPPORTED},
+        {"nistP384 name", BCRYPTBUFFER_VERSION, 1, NCRYPTBUFFER_ECC_CURVE_NAME, L"nistP384", sizeof(L"nistP384"),
+         NTE_NOT_SUPPORTED},
+        {"unknown name", BCRYPTBUFFER_VERSION, 1, NCRYPTBUFFER_ECC_CURVE_NAME, L"bogus", sizeof(L"bogus"),
+         NTE_INVALID_PARAMETER},
+        {"buffer type 0", BCRYPTBUFFER_VERSION, 1, 0, L"nistP256", sizeof(L"nistP256"), NTE_NOT_SUPPORTED},
+        {"0 buffers", BCRYPTBUFFER_VERSION, 0, NCRYPTBUFFER_ECC_CURVE_NAME, L"nistP256", sizeof(L"nistP256"),
+         NTE_NOT_SUPPORTED},
+    };
+    static const struct
+    {
+        const char *what;
+        const BYTE *key;
+        DWORD length;
+    }
+    length_keys[] =
+    {
+        {"d, X and Y of 256 bits", p256_key_full, 256},
+        {"d of 254 bits", p256_key_short_d, 256},
+        {"X of 254 bits", p256_key_short_x, 254},
+        {"Y of 254 bits", p256_key_short_y, 256},
+    };
+    NCRYPT_PROV_HANDLE prov;
+    NCRYPT_KEY_HANDLE key;
+    SECURITY_STATUS ret;
+    DWORD size, policy, length;
+    BYTE blob[256];
+    BCRYPT_ECCKEY_BLOB *header = (BCRYPT_ECCKEY_BLOB *)blob;
+    NCryptBuffer curve_buffer;
+    NCryptBufferDesc curve_params;
+    char what[64];
+    unsigned int i;
+
+    ret = NCryptOpenStorageProvider(&prov, NULL, 0);
+    ok(ret == ERROR_SUCCESS, "got %#lx\n", ret);
+
+    ret = NCryptCreatePersistedKey(prov, &key, BCRYPT_ECDSA_P256_ALGORITHM, NULL, 0, 0);
+    ok(ret == ERROR_SUCCESS, "got %#lx\n", ret);
+    policy = NCRYPT_ALLOW_EXPORT_FLAG | NCRYPT_ALLOW_PLAINTEXT_EXPORT_FLAG;
+    ret = NCryptSetProperty(key, NCRYPT_EXPORT_POLICY_PROPERTY, (BYTE *)&policy, sizeof(policy), 0);
+    ok(ret == ERROR_SUCCESS, "got %#lx\n", ret);
+    ret = NCryptFinalizeKey(key, 0);
+    ok(ret == ERROR_SUCCESS, "got %#lx\n", ret);
+    check_ecdsa_properties(key, FALSE, 256, "created key");
+
+    /* Blobs with a P-256 magic. */
+    size = 0;
+    ret = NCryptExportKey(key, 0, BCRYPT_ECCPUBLIC_BLOB, NULL, blob, sizeof(blob), &size, 0);
+    ok(ret == ERROR_SUCCESS, "got %#lx\n", ret);
+    ok(size == sizeof(*header) + 2 * 32, "got %lu\n", size);
+    ok(header->dwMagic == BCRYPT_ECDSA_PUBLIC_P256_MAGIC, "got %#lx\n", header->dwMagic);
+
+    check_import(prov, BCRYPT_ECCPUBLIC_BLOB, NULL, blob, size, FALSE, 256, "public P-256 blob");
+    check_import(prov, BCRYPT_PUBLIC_KEY_BLOB, NULL, blob, size, FALSE, 256, "public P-256 blob as PUBLICBLOB");
+    check_import_fails(prov, BCRYPT_PRIVATE_KEY_BLOB, NULL, blob, size, NTE_NOT_SUPPORTED,
+                       "public P-256 blob as PRIVATEBLOB");
+
+    /* A blob shorter than its header is rejected before the magic is read. */
+    check_short_import_fails(prov, BCRYPT_ECCPUBLIC_BLOB, blob, 0, NTE_INVALID_PARAMETER, "0-byte blob");
+    check_short_import_fails(prov, BCRYPT_ECCPUBLIC_BLOB, blob, 1, NTE_INVALID_PARAMETER, "1-byte blob");
+    check_short_import_fails(prov, BCRYPT_ECCPUBLIC_BLOB, blob, sizeof(BCRYPT_KEY_BLOB) - 1, NTE_INVALID_PARAMETER,
+                             "blob 1 byte short of its header");
+
+    size = 0;
+    ret = NCryptExportKey(key, 0, BCRYPT_ECCPRIVATE_BLOB, NULL, blob, sizeof(blob), &size, 0);
+    ok(ret == ERROR_SUCCESS, "got %#lx\n", ret);
+    ok(size == sizeof(*header) + 3 * 32, "got %lu\n", size);
+    ok(header->dwMagic == BCRYPT_ECDSA_PRIVATE_P256_MAGIC, "got %#lx\n", header->dwMagic);
+
+    check_import(prov, BCRYPT_ECCPRIVATE_BLOB, NULL, blob, size, FALSE, 256, "private P-256 blob");
+    check_import(prov, BCRYPT_PRIVATE_KEY_BLOB, NULL, blob, size, FALSE, 256, "private P-256 blob as PRIVATEBLOB");
+    check_import_fails(prov, BCRYPT_PUBLIC_KEY_BLOB, NULL, blob, size, NTE_INVALID_PARAMETER,
+                       "private P-256 blob as PUBLICBLOB");
+    check_import_fails(prov, BCRYPT_ECCPUBLIC_BLOB, NULL, blob, size, NTE_INVALID_PARAMETER,
+                       "private P-256 blob as ECCPUBLICBLOB");
+    check_import_fails(prov, NULL, NULL, blob, size, NTE_INVALID_PARAMETER, "private P-256 blob without a type");
+    check_import_fails(prov, BCRYPT_RSAPUBLIC_BLOB, NULL, blob, size, NTE_BAD_DATA,
+                       "private P-256 blob as RSAPUBLICBLOB");
+
+    /* Windows ignores the parameters for a P-256 magic, and the key has no curve name. A generic blob needs a
+     * valid P-256 curve name, as .NET's ECDsaCng.ImportParameters passes it. */
+    curve_params.pBuffers = &curve_buffer;
+    for (i = 0; i < ARRAY_SIZE(curve_params_tests); i++)
+    {
+        curve_params.ulVersion = curve_params_tests[i].version;
+        curve_params.cBuffers = curve_params_tests[i].count;
+        curve_buffer.BufferType = curve_params_tests[i].type;
+        curve_buffer.pvBuffer = (void *)curve_params_tests[i].name;
+        curve_buffer.cbBuffer = curve_params_tests[i].size;
+
+        size = make_ecc_blob(blob, BCRYPT_ECDSA_PRIVATE_P256_MAGIC, p256_key_full, TRUE);
+        sprintf(what, "private P-256 blob, %s", curve_params_tests[i].what);
+        check_import(prov, BCRYPT_ECCPRIVATE_BLOB, &curve_params, blob, size, FALSE, 256, what);
+
+        size = make_ecc_blob(blob, BCRYPT_ECDSA_PRIVATE_GENERIC_MAGIC, p256_key_full, TRUE);
+        sprintf(what, "generic private blob, %s", curve_params_tests[i].what);
+        if (curve_params_tests[i].generic_ret == ERROR_SUCCESS)
+            check_import(prov, BCRYPT_ECCPRIVATE_BLOB, &curve_params, blob, size, TRUE, 256, what);
+        else
+            check_import_fails(prov, BCRYPT_ECCPRIVATE_BLOB, &curve_params, blob, size,
+                               curve_params_tests[i].generic_ret, what);
     }
 
+    /* From here on the parameters name P-256. */
+    curve_params.ulVersion = BCRYPTBUFFER_VERSION;
+    curve_params.cBuffers = 1;
+    curve_buffer.BufferType = NCRYPTBUFFER_ECC_CURVE_NAME;
+    curve_buffer.pvBuffer = (void *)L"nistP256";
+    curve_buffer.cbBuffer = sizeof(L"nistP256");
+
+    size = make_ecc_blob(blob, BCRYPT_ECDSA_PRIVATE_GENERIC_MAGIC, p256_key_full, TRUE);
+    check_import_fails(prov, BCRYPT_ECCPRIVATE_BLOB, NULL, blob, size, NTE_NOT_SUPPORTED,
+                       "generic private blob without parameters");
+    check_import(prov, BCRYPT_ECCPUBLIC_BLOB, &curve_params, blob, size, TRUE, 256, "generic private blob as ECCPUBLICBLOB");
+    check_import_fails(prov, BCRYPT_PRIVATE_KEY_BLOB, &curve_params, blob, size, NTE_NOT_SUPPORTED,
+                       "generic private blob as PRIVATEBLOB");
+    check_import_fails(prov, BCRYPT_RSAPUBLIC_BLOB, &curve_params, blob, size, NTE_BAD_DATA,
+                       "generic private blob as RSAPUBLICBLOB");
+
+    size = make_ecc_blob(blob, BCRYPT_ECDSA_PUBLIC_GENERIC_MAGIC, p256_key_full, FALSE);
+    check_import(prov, BCRYPT_ECCPUBLIC_BLOB, &curve_params, blob, size, TRUE, 256, "generic public blob");
+    check_import_fails(prov, BCRYPT_ECCPRIVATE_BLOB, &curve_params, blob, size, NTE_NOT_SUPPORTED,
+                       "generic public blob as ECCPRIVATEBLOB");
+
+    /* A key from a generic private blob reports the bit length of X as its length; every other import
+     * reports 256. */
+    for (i = 0; i < ARRAY_SIZE(length_keys); i++)
+    {
+        size = make_ecc_blob(blob, BCRYPT_ECDSA_PRIVATE_GENERIC_MAGIC, length_keys[i].key, TRUE);
+        sprintf(what, "generic private blob, %s", length_keys[i].what);
+        check_import(prov, BCRYPT_ECCPRIVATE_BLOB, &curve_params, blob, size, TRUE, length_keys[i].length, what);
+
+        size = make_ecc_blob(blob, BCRYPT_ECDSA_PUBLIC_GENERIC_MAGIC, length_keys[i].key, FALSE);
+        sprintf(what, "generic public blob, %s", length_keys[i].what);
+        check_import(prov, BCRYPT_ECCPUBLIC_BLOB, &curve_params, blob, size, TRUE, 256, what);
+
+        size = make_ecc_blob(blob, BCRYPT_ECDSA_PRIVATE_P256_MAGIC, length_keys[i].key, TRUE);
+        sprintf(what, "private P-256 blob, %s", length_keys[i].what);
+        check_import(prov, BCRYPT_ECCPRIVATE_BLOB, NULL, blob, size, FALSE, 256, what);
+
+        size = make_ecc_blob(blob, BCRYPT_ECDSA_PUBLIC_P256_MAGIC, length_keys[i].key, FALSE);
+        sprintf(what, "public P-256 blob, %s", length_keys[i].what);
+        check_import(prov, BCRYPT_ECCPUBLIC_BLOB, NULL, blob, size, FALSE, 256, what);
+    }
+
+    /* The same for the randomly generated key, whose X has a random bit length. */
+    size = 0;
+    ret = NCryptExportKey(key, 0, BCRYPT_ECCPRIVATE_BLOB, NULL, blob, sizeof(blob), &size, 0);
+    ok(ret == ERROR_SUCCESS, "got %#lx\n", ret);
+    length = bit_length((BYTE *)(header + 1), 32);
+    header->dwMagic = BCRYPT_ECDSA_PRIVATE_GENERIC_MAGIC;
+    check_import(prov, BCRYPT_ECCPRIVATE_BLOB, &curve_params, blob, size, TRUE, length,
+                 "generic private blob, random key");
+
     NCryptDeleteKey(key, 0);
-    NCryptDeleteKey(key2, 0);
     NCryptFreeObject(prov);
 }
 
@@ -949,4 +1283,5 @@ START_TEST(ncrypt)
     test_NCryptDecrypt();
     test_NCryptExportKey();
     test_NCryptImportKey();
+    test_ecdsa_p256_key();
 }
