@@ -1829,7 +1829,9 @@ static int __cdecl cmap_header_compare(const void *a, const void *b)
     return 0;
 }
 
-void dwrite_cmap_init(struct dwrite_cmap *cmap, IDWriteFontFile *file, unsigned int face_index,
+static SRWLOCK cmap_lock = SRWLOCK_INIT;
+
+void dwrite_cmap_init(struct dwrite_cmap *shared, IDWriteFontFile *file, unsigned int face_index,
         DWRITE_FONT_FACE_TYPE face_type)
 {
     static const UINT16 encodings[][2] =
@@ -1844,17 +1846,24 @@ void dwrite_cmap_init(struct dwrite_cmap *cmap, IDWriteFontFile *file, unsigned 
         { 0, 1 },
         { 0, 0 },
     };
+    struct dwrite_cmap local = { 0 }, *cmap = &local;
     unsigned int length, offset, array_offset, format, count, i, num_records;
     const struct cmap_encoding_record *records, *found_record = NULL;
     struct file_stream_desc stream_desc;
     struct dwrite_fonttable table;
     const UINT16 *pair = NULL;
+    BOOL published;
     HRESULT hr;
 
-    if (cmap->data) return;
+    if (ReadPointerAcquire((void * const volatile *)&shared->data)) return;
+
+    /* Several threads can get here for the same font. Each one fills its own copy, without holding
+       a lock while it calls the font file loader, and the first one to finish publishes it. */
 
     /* For fontface stream is already available and preset. */
-    if (!cmap->stream && FAILED(hr = get_filestream_from_file(file, &cmap->stream)))
+    if (!file)
+        cmap->stream = shared->stream;
+    else if (FAILED(hr = get_filestream_from_file(file, &cmap->stream)))
     {
         WARN("Failed to get file stream, hr %#lx.\n", hr);
         goto failed;
@@ -1921,7 +1930,7 @@ void dwrite_cmap_init(struct dwrite_cmap *cmap, IDWriteFontFile *file, unsigned 
                 cmap->u.format4.glyph_id_array_len = (length - array_offset) / 2;
                 cmap->u.format4.glyph_id_array = table_read_ensure(&table, offset + array_offset, length - array_offset);
             }
-            cmap->data = cmap;
+            cmap->data = shared;
 
             cmap->get_glyph = opentype_cmap_format4_get_glyph;
             cmap->get_ranges = opentype_cmap_format4_get_ranges;
@@ -1958,9 +1967,29 @@ failed:
     if (!cmap->data)
     {
         /* Dummy implementation, returns 0 unconditionally. */
-        cmap->data = cmap;
+        cmap->data = shared;
         cmap->get_glyph = opentype_cmap_dummy_get_glyph;
         cmap->get_ranges = opentype_cmap_dummy_get_ranges;
+    }
+
+    AcquireSRWLockExclusive(&cmap_lock);
+    if ((published = !shared->data))
+    {
+        shared->u = cmap->u;
+        shared->get_glyph = cmap->get_glyph;
+        shared->get_ranges = cmap->get_ranges;
+        shared->symbol = cmap->symbol;
+        shared->stream = cmap->stream;
+        shared->table_context = cmap->table_context;
+        /* Readers check only this field, so it has to be set last. */
+        WritePointerRelease((void * volatile *)&shared->data, (void *)cmap->data);
+    }
+    ReleaseSRWLockExclusive(&cmap_lock);
+
+    if (!published && cmap->stream)
+    {
+        IDWriteFontFileStream_ReleaseFileFragment(cmap->stream, cmap->table_context);
+        if (file) IDWriteFontFileStream_Release(cmap->stream);
     }
 }
 
