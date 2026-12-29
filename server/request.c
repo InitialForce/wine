@@ -389,7 +389,8 @@ int receive_fd( struct process *process )
         struct thread *thread;
 
         if (data.tid) thread = get_thread_from_id( data.tid );
-        else thread = (struct thread *)grab_object( get_process_first_thread( process ));
+        /* the first thread may already be gone if the process was killed while it was starting */
+        else if ((thread = get_process_first_thread( process ))) grab_object( thread );
 
         if (!thread || thread->process != process || thread->state == TERMINATED)
         {
