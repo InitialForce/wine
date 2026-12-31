@@ -3609,6 +3609,49 @@ static void test_virtual_unwind_x86(void)
         { 0x3c,  0x30,  FALSE, 0x000, 0x000, { {rsp,0x008}, {-1,-1} }},
     };
 
+    /* register saved before the frame register is set */
+    static const BYTE function_8[] =
+    {
+        0x55,                          /* 00: push %rbp */
+        0x48, 0x83, 0xec, 0x40,        /* 01: sub $0x40,%rsp */
+        0x48, 0x89, 0x5c, 0x24, 0x20,  /* 05: mov %rbx,0x20(%rsp) */
+        0x48, 0x8d, 0x6c, 0x24, 0x30,  /* 0a: lea 0x30(%rsp),%rbp */
+        0x90,                          /* 0f: nop */
+        0x48, 0x8b, 0x5d, 0xf0,        /* 10: mov -0x10(%rbp),%rbx */
+        0x48, 0x8d, 0x65, 0x10,        /* 14: lea 0x10(%rbp),%rsp */
+        0x5d,                          /* 18: pop %rbp */
+        0xc3                           /* 19: ret */
+    };
+
+    static const BYTE unwind_info_8[] =
+    {
+        1 | (UNW_FLAG_EHANDLER << 3),  /* version + flags */
+        0x0f,                          /* prolog size */
+        5,                             /* opcode count */
+        (0x03 << 4) | rbp,             /* frame reg rbp offset 0x30 */
+
+        0x0f, UWOP(SET_FPREG, rbp),           /* 0f: lea 0x30(%rsp),rbp */
+        0x0a, UWOP(SAVE_NONVOL, rbx), 0x04, 0, /* 0a: mov %rbx,0x20(%rsp) */
+        0x05, UWOP(ALLOC_SMALL, 7),           /* 05: sub $0x40,%rsp */
+        0x01, UWOP(PUSH_NONVOL, rbp),         /* 01: push %rbp */
+
+        0x00, 0x00, /* align */
+
+        0x00, 0x02, 0x00, 0x00,  /* handler */
+        0x05, 0x06, 0x07, 0x08,  /* data */
+    };
+
+    static const struct results_x86 results_8[] =
+    {
+      /* offset  rbp   handler  rip   frame   registers */
+        { 0x00,  0x40,  FALSE, 0x000, 0x000, { {rsp,0x008}, {-1,-1} }},
+        { 0x01,  0x40,  FALSE, 0x008, 0x000, { {rsp,0x010}, {rbp,0x000}, {-1,-1} }},
+        { 0x05,  0x40,  FALSE, 0x048, 0x000, { {rsp,0x050}, {rbp,0x040}, {-1,-1} }},
+        { 0x0a,  0x40,  FALSE, 0x048, 0x000, { {rsp,0x050}, {rbp,0x040}, {rbx,0x020}, {-1,-1} }},
+        { 0x0f,  0x40,  TRUE,  0x058, 0x010, { {rsp,0x060}, {rbp,0x050}, {rbx,0x030}, {-1,-1} }},
+        { 0x10,  0x40,  TRUE,  0x058, 0x010, { {rsp,0x060}, {rbp,0x050}, {rbx,0x030}, {-1,-1} }},
+    };
+
     static const struct unwind_test_x86 tests[] =
     {
         { function_0, sizeof(function_0), unwind_info_0, results_0, ARRAY_SIZE(results_0), broken_results_0 },
@@ -3625,6 +3668,7 @@ static void test_virtual_unwind_x86(void)
         { function_6_2, sizeof(function_6_2), unwind_info_6, results_6_body, ARRAY_SIZE(results_6_body) },
         { function_6_3, sizeof(function_6_3), unwind_info_6, results_6_epilogue, ARRAY_SIZE(results_6_epilogue) },
         { function_7, sizeof(function_7), unwind_info_7, results_7, ARRAY_SIZE(results_7), broken_results_7 },
+        { function_8, sizeof(function_8), unwind_info_8, results_8, ARRAY_SIZE(results_8) },
     };
 
     struct unwind_test_x86 test_data = { function_tail_jump_ff, sizeof(function_tail_jump_ff), unwind_info_6,

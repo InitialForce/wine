@@ -2126,6 +2126,10 @@ NTSTATUS WINAPI RtlVirtualUnwind2( ULONG type, ULONG_PTR base, ULONG_PTR pc,
         {
             TRACE("inside prolog.\n");
             prolog_offset = pc - base - function->BeginAddress;
+            /* the offsets are relative to rsp until the frame register is set */
+            for (i = 0; i < info->count; i += get_opcode_size(info->opcodes[i]))
+                if (info->opcodes[i].code == UWOP_SET_FPREG && prolog_offset < info->opcodes[i].offset)
+                    frame = context->Rsp;
         }
         else
         {
