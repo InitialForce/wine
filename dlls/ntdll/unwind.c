@@ -1967,7 +1967,7 @@ static BOOL is_inside_epilog( BYTE *pc, ULONG64 base, const RUNTIME_FUNCTION *fu
         case 0xf3: /* rep; ret (for amd64 prediction bug) */
             return pc[1] == 0xc3;
         case 0xff: /* jmp */
-            if (rex && rex != 8) return FALSE;
+            if (rex && !(rex & 8)) return FALSE;  /* a rex prefix must have rex.W, the other bits don't matter */
             if (pc[1] == 0x25) return TRUE;
             return rex && ((pc[1] >> 3) & 7) == 4;
         }

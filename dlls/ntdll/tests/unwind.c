@@ -3678,7 +3678,7 @@ static void test_virtual_unwind_x86(void)
     RUNTIME_FUNCTION rtf;
     BOOL bret;
 
-    for (rex_prefix = 0; rex_prefix <= 8; ++rex_prefix)
+    for (rex_prefix = 0; rex_prefix <= 0xf; ++rex_prefix)
     {
         for (i = 0; i < 256; ++i)
         {
@@ -3691,8 +3691,7 @@ static void test_virtual_unwind_x86(void)
             function_tail_jump_ff[ind++] = i;
             ext = (i >> 3) & 0x7;
             memset( function_tail_jump_ff + ind, 0, sizeof(function_tail_jump_ff) - ind );
-            if (((rex_prefix == 8 || !rex_prefix) && i == 0x25)
-                || (rex_prefix == 8 && ext == 4))
+            if ((!rex_prefix && i == 0x25) || ((rex_prefix & 8) && ext == 4))
             {
                 test_data.results = results_6_epilogue;
                 test_data.nb_results = ARRAY_SIZE(results_6_epilogue);
